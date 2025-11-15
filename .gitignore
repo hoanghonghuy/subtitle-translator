@@ -1,0 +1,40 @@
+# Python cache and build artifacts
+__pycache__/
+*.py[cod]
+*.so
+*.egg-info/
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+.env/
+.env.local
+
+# IDE / OS clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Secrets & configs
+api_keys.txt
+.env*
+
+# Generated subtitle data
+srt_chunks/
+srt_translated_chunks/
+*.srt.bak
+
+# Temporary audio/video assets
+temp_audio_snippets/
+dub_track.mp3
+*.mp3
+*.wav
+*.mp4
+
+# Logs
+*.log
+
+*.srt
