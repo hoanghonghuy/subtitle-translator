@@ -21,6 +21,7 @@ Thumbs.db
 # Secrets & configs
 api_keys.txt
 .env*
+subtitle_translator_config.json
 
 # Generated subtitle data
 srt_chunks/

@@ -1,70 +1,89 @@
 # Subtitle Translator Toolkit
 
-Bộ công cụ dòng lệnh hỗ trợ dịch, ghép và lồng tiếng phụ đề SRT bằng cách kết hợp các script nhỏ:
+A small command-line toolkit to split, translate, and merge SRT subtitles.
 
-- `split_srt.py`: chia tệp SRT lớn thành nhiều phần nhỏ.
-- `translate_app.py`: dịch từng tệp SRT sang ngôn ngữ đích thông qua Google Gemini API.
-- `smart_batch_translator.py`: tự động gọi `translate_app.py` theo từng chunk, xử lý giới hạn RPM cho từng model.
-- `merge_srt.py`: ghép các file phụ đề đã dịch thành một tệp duy nhất và đánh số lại chỉ mục.
-- `dub_video.py`: tạo bản lồng tiếng tiếng Việt từ SRT đã dịch rồi ghép vào video gốc.
+## Overview
 
-> ⚠️ **Lưu ý:** Repo hiện chưa cung cấp mô-đun `gemini_srt_translator.py`. Bạn cần bổ sung mô-đun này (hoặc thay đổi import trong `translate_app.py`) để thực sự gọi được API Gemini.
+This repo contains a set of scripts:
 
-## Yêu cầu hệ thống
+- `split_srt.py`: split a large SRT into smaller chunks.
+- `translate_app.py`: translate one SRT file (supports Gemini and OpenAI-compatible endpoints).
+- `smart_batch_translator.py`: translate all chunk files in a folder.
+- `merge_srt.py`: merge translated chunk SRT files back into a single SRT.
+- `dub_video.py`: optional: generate Vietnamese TTS from an SRT and mux into a video.
+
+## Requirements
 
 - Python 3.10+
-- Các thư viện bên thứ ba (cài đặt qua `pip install -r requirements.txt` sau khi tự tạo file phù hợp):
-  - `tqdm`, `pysrt`, `gTTS`, `pydub`, `moviepy`
-  - SDK Google Generative AI hoặc giải pháp bạn sử dụng cho Gemini
-- FFmpeg (bắt buộc cho `moviepy` và xử lý âm thanh)
+- Install dependencies:
 
-## Thiết lập
+```bash
+python -m pip install -r requirements.txt
+```
 
-1. Tạo môi trường ảo:
-   ```bash
-   python -m venv .venv
-   .venv\Scripts\activate
-   ```
-2. Cài đặt các thư viện cần thiết (hãy chuẩn bị `requirements.txt` của riêng bạn hoặc chạy `pip install tqdm pysrt gTTS pydub moviepy google-generativeai`).
-3. Đặt API key Gemini vào `api_keys.txt` (mỗi dòng một key). `smart_batch_translator.py` hiện chỉ dùng dòng đầu tiên.
-4. Chuẩn bị tệp phụ đề gốc (`.srt`) và video (nếu cần lồng tiếng).
+Included in [`requirements.txt`](requirements.txt):
+- `rich` (CLI UI)
+- `pysrt` (SRT parsing)
+- `tqdm` (merge progress)
 
-## Quy trình sử dụng đề xuất
+- FFmpeg (required by `moviepy` if you use `dub_video.py`)
 
-1. **Chia phụ đề lớn**
-   ```bash
-   python split_srt.py input.srt -o srt_chunks -l 2000
-   ```
-2. **Dịch hàng loạt**
-   ```bash
-   python smart_batch_translator.py
-   ```
-   Script sẽ đọc lần lượt các file trong `srt_chunks/`, gọi `translate_app.py` để dịch và lưu kết quả vào `srt_translated_chunks/`.
-3. **Ghép phụ đề đã dịch**
-   ```bash
-   python merge_srt.py -i srt_translated_chunks -o final_translation.srt
-   ```
-4. **Tạo video lồng tiếng (tùy chọn)**
-   ```bash
-   python dub_video.py input_video.mp4 final_translation.srt -o video_dubbed.mp4 -k -20
-   ```
+## Configuration
 
-## Tuỳ chọn CLI chính
+The app stores settings in `subtitle_translator_config.json` (gitignored). You can set:
 
-| Script | Tham số chính | Mô tả |
-| ------ | ------------- | ----- |
-| `split_srt.py` | `input_file`, `-o/--output_dir`, `-l/--lines` | Chia file SRT thành nhiều chunk gần đúng số dòng.| 
-| `translate_app.py` | `input_file`, `target_language`, `--api-key`, `--model`, `-o/--output_file`, `-d/--description`, `-v/--video_file` | Thiết lập môi trường dịch cho một file SRT. |
-| `smart_batch_translator.py` | cấu hình trong file (SOURCE_DIR, TARGET_DIR, MODELS, TARGET_LANGUAGE) | Dịch tuần tự toàn bộ chunk, retry khi gặp lỗi quota. |
-| `merge_srt.py` | `-i/--input_dir`, `-o/--output_file` | Ghép các file SRT đã dịch và đánh số lại. |
-| `dub_video.py` | `video_file`, `srt_file`, `-o/--output_file`, `-k/--keep-original-level` | Tạo bản lồng tiếng tiếng Việt và ghép vào video. |
+- `provider`: `openai-compatible` or `gemini`
+- `base_url`: e.g. `http://localhost:8317/v1`
+- `api_key`: API key string
+- `model`: e.g. `qwen3-max`
+- `target_language`: e.g. `Vietnamese`
+- `language`: UI language for CLI messages: `en` or `vi`
 
-## Ghi chú tối ưu
+Example:
 
-- Cân nhắc bổ sung cơ chế quay vòng nhiều API key, resume tiến trình và xử lý song song trong `smart_batch_translator.py`.
-- `split_srt.py` chỉ chia theo số dòng; nếu muốn chính xác hơn, hãy cập nhật để chia theo thời lượng hoặc cấu trúc SRT.
-- `dub_video.py` sử dụng gTTS nên có thể chậm và lệ thuộc Internet; hãy thay bằng TTS nội bộ nếu cần tốc độ cao.
+```bash
+python cli.py config set --provider openai-compatible --base-url http://localhost:8317/v1 --api-key proxypal-local
+python cli.py config set --model qwen3-max --target-language Vietnamese --language en
+```
 
-## Giấy phép
+## One-click workflow (recommended)
 
-Chưa có thông tin giấy phép. Hãy bổ sung trước khi phát hành công khai.
+Run:
+
+```bash
+python cli.py
+```
+
+This triggers the “quick” flow:
+
+1. Pick an SRT file
+2. Split into chunks
+3. Translate each chunk sequentially (with retry + resume)
+4. Merge chunks into `<input>_translated.srt`
+
+You can also call it explicitly:
+
+```bash
+python cli.py quick
+```
+
+Options:
+
+- `--lines 2000`: approximate lines per chunk
+- `--output out.srt`: custom output
+- `--keep-temp`: keep the temporary working folder
+- `--reset`: delete existing working folder and start fresh
+
+## Language / i18n
+
+CLI messages are internationalized via `i18n.py`. To switch UI language:
+
+```bash
+python cli.py config set --language vi
+python cli.py config set --language en
+```
+
+## Notes
+
+- OpenAI-compatible translation uses Chat Completions (`/v1/chat/completions`) and `urllib` to avoid an SDK dependency.
+- For long movies, the quick flow is resumable: if a chunk fails mid-way, re-run `python cli.py` to continue.
