@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -158,12 +159,16 @@ def _build_prompts(
     context_after: Optional[List[str]] = None
 ) -> Tuple[str, str]:
     sys_lines = [
-        "Bạn là một công cụ dịch phụ đề chính xác.",
-        "BẮT BUỘC: giữ nguyên các marker [[[SEGMENT n]]].",
-        "Không thêm tiêu đề, không thêm giải thích.",
+        "You are a professional subtitle translator.",
+        "STRICT RULES:",
+        "1. Keep ALL '[[[SEGMENT n]]]' markers exactly as they are. Do NOT merge or split segments.",
+        "2. Do NOT add any preamble, titles, or explanations. Just the translated segments.",
+        "3. Translate naturally and fluently, using appropriate idiom and tone.",
+        "4. Capitalize the first letter of sentences and use proper punctuation (periods, question marks, etc.).",
+        "5. If a segment is too long, use line breaks (newlines) within the segment to improve readability.",
     ]
     if context:
-        sys_lines.append("Ngữ cảnh thêm (nếu hữu ích khi dịch):")
+        sys_lines.append("Additional context:")
         sys_lines.append(context.strip())
 
     system_prompt = "\n".join(sys_lines)
@@ -171,12 +176,18 @@ def _build_prompts(
     user_prompt_parts = []
     
     if context_before:
-        user_prompt_parts.append("--- Context before (DO NOT TRANSLATE) ---")
+        user_prompt_parts.append("--- PREVIOUS CONTEXT (Do not translate this) ---")
         user_prompt_parts.extend(context_before)
         user_prompt_parts.append("-----------------------------------------")
 
-    user_prompt_parts.append(f"Hãy dịch toàn bộ nội dung dưới đây sang ngôn ngữ: {target_lang}.")
-    user_prompt_parts.append("Giữ nguyên marker và thứ tự.\n")
+    user_prompt_parts.append(f"Translate the following content to: {target_lang}.")
+    
+    if context_after:
+        user_prompt_parts.append("\n--- UPCOMING CONTEXT (Do not translate this) ---")
+        user_prompt_parts.extend(context_after)
+        user_prompt_parts.append("-----------------------------------------")
+
+    user_prompt_parts.append("Format: [[[SEGMENT <id>]]]\n<Translated Text>\n")
 
     user_prompt_prefix = "\n".join(user_prompt_parts)
 
@@ -213,23 +224,19 @@ def _iter_segment_batches(segments: List[_Segment], max_chars: int = 8000) -> It
     batch: List[_Segment] = []
     current_len = 0
     
-    # Simple logic for context: just take previous few segments text
-    # In a real implementation, we might want to be smarter about this
-    context_window = 3 # Number of segments for context
+    context_window = 5 # Number of segments for context
     
     for i, seg in enumerate(segments):
         seg_len = len(seg.text) + 32
         if batch and current_len + seg_len > max_chars:
-            # Yield current batch with context
-            # Context before: segments before the first one in batch
             start_idx = segments.index(batch[0])
+            end_idx = segments.index(batch[-1])
+            
+            # Context before
             ctx_before = [s.text for s in segments[max(0, start_idx - context_window):start_idx]]
             
-            # Context after (not really possible unless we peek ahead, but let's keep it simple or empty for now)
-            # Actually we can peek ahead if we have the full list
-            # end_idx = segments.index(batch[-1]) + 1
-            # ctx_after = [s.text for s in segments[end_idx:min(len(segments), end_idx + context_window)]]
-            ctx_after = [] # Keeping it simple for now to avoid complexity in this iteration
+            # Context after (Future)
+            ctx_after = [s.text for s in segments[end_idx + 1 : min(len(segments), end_idx + 1 + context_window)]]
 
             yield batch, ctx_before, ctx_after
             
@@ -273,11 +280,6 @@ def translate() -> None:
     segments: List[_Segment] = []
     for idx, item in enumerate(subs):
         segments.append(_Segment(idx=idx, text=item.text or ""))
-
-    system_prompt, user_prompt_prefix = _build_prompts(
-        target_lang=target_language,
-        context=description,
-    )
 
     translated_by_idx: Dict[int, str] = {}
     checkpoint_path = out_path + ".ckpt.json"
