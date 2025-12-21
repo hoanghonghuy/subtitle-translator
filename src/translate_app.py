@@ -31,8 +31,18 @@ def _load_translator(provider: str) -> ModuleType:
         return translator
 
     if provider == "gemini":
-        import gemini_srt_translator as translator
-
+        try:
+            import gemini_srt_translator as translator
+        except ImportError:
+            # Fallback or check if file exists in src/
+            try:
+                import src.gemini_srt_translator as translator
+            except ImportError:
+                 # Last resort: try adding src to path if not there
+                 if "src" not in sys.path:
+                      sys.path.append("src")
+                 import gemini_srt_translator as translator
+        
         return translator
 
     raise ValueError(f"Invalid provider: {provider}")
