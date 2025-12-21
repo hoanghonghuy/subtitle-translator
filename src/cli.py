@@ -28,7 +28,9 @@ def _ensure_utf8_console() -> None:
 # --- Rich integration (optional but preferred) ---
 try:
     from rich import box
+    from rich.align import Align
     from rich.console import Console
+    from rich.panel import Panel
     from rich.progress import (
         BarColumn,
         Progress,
@@ -40,9 +42,26 @@ try:
     )
     from rich.prompt import Prompt
     from rich.table import Table
+    from rich.text import Text
+    from rich.theme import Theme
+    from rich.traceback import install as rich_traceback_install
 
     _RICH_AVAILABLE = True
-    _CONSOLE = Console()
+    _CONSOLE = Console(
+        theme=Theme(
+            {
+                "info": "cyan",
+                "ok": "green",
+                "warn": "yellow",
+                "err": "bold red",
+            }
+        )
+    )
+
+    try:
+        rich_traceback_install(console=_CONSOLE, show_locals=False)
+    except Exception:
+        pass
 except Exception:  # pragma: no cover
     _RICH_AVAILABLE = False
     _CONSOLE = None
@@ -243,14 +262,32 @@ def _quick_translate(
         _print(i18n.t("no_file_selected"), error=True)
         return 2
 
-    _print(i18n.t("selected", path=selected_path), style="bold" if _RICH_AVAILABLE else None)
-    _print(i18n.t("target_language", lang=target_language))
-    if provider:
-        _print(i18n.t("provider", provider=provider))
-    if base_url:
-        _print(i18n.t("base_url", base_url=base_url))
-    if model:
-        _print(i18n.t("model", model=model))
+    if _RICH_AVAILABLE and _CONSOLE is not None:
+        header = Text("Subtitle Translator", style="bold")
+        meta = Table(box=box.SIMPLE, show_header=False, expand=True)
+        meta.add_column("k", style="bold")
+        meta.add_column("v")
+        meta.add_row("File", selected_path)
+        meta.add_row("Target", target_language)
+        meta.add_row("Provider", str(provider or ""))
+        meta.add_row("Base URL", str(base_url or ""))
+        meta.add_row("Model", str(model or ""))
+        panel = Panel(
+            Align.left(meta),
+            title=str(header),
+            subtitle=f"lang={i18n.get_lang()}",
+            border_style="info",
+        )
+        _CONSOLE.print(panel)
+    else:
+        _print(i18n.t("selected", path=selected_path), style="bold" if _RICH_AVAILABLE else None)
+        _print(i18n.t("target_language", lang=target_language))
+        if provider:
+            _print(i18n.t("provider", provider=provider))
+        if base_url:
+            _print(i18n.t("base_url", base_url=base_url))
+        if model:
+            _print(i18n.t("model", model=model))
 
     if provider == "openai-compatible" and (not base_url or not api_key):
         _print(i18n.t("missing_openai_config"), error=True)
@@ -459,6 +496,130 @@ def _cmd_config_show(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_doctor(_args: argparse.Namespace) -> int:
+    cfg = app_config.load_config()
+    _print(i18n.t("doctor_title"), style="bold underline" if _RICH_AVAILABLE else None)
+    
+    # 1. Check Config
+    _print("\n[bold]Configuration Check:[/bold]" if _RICH_AVAILABLE else "\nConfiguration Check:")
+    _cmd_config_show(_args)
+
+    # 2. Check OpenAI-compatible Endpoint
+    provider = cfg.get("provider")
+    if provider == "openai-compatible":
+        base_url = cfg.get("base_url")
+        api_key = cfg.get("api_key")
+        
+        _print("\n[bold]Endpoint Check (OpenAI-compatible):[/bold]" if _RICH_AVAILABLE else "\nEndpoint Check (OpenAI-compatible):")
+        if not base_url:
+             _print("  - Base URL: [red]MISSING[/red]" if _RICH_AVAILABLE else "  - Base URL: MISSING", error=True)
+        else:
+             _print(f"  - Base URL: {base_url}")
+             
+             # Try listing models
+             _print(f"  - {i18n.t('doctor_checking')}")
+             try:
+                 # Auto-detect auth similar to 'models' command
+                 import urllib.request
+                 import json
+                 
+                 url = base_url.rstrip("/") + "/models"
+                 req = urllib.request.Request(url, method="GET")
+                 
+                 # Try Bearer first
+                 if api_key:
+                     req.add_header("Authorization", f"Bearer {api_key}")
+                 
+                 try:
+                     with urllib.request.urlopen(req, timeout=5) as resp:
+                         if resp.status == 200:
+                             data = json.loads(resp.read().decode("utf-8"))
+                             model_count = len(data.get("data", []))
+                             msg = f"  - /v1/models: [green]{i18n.t('doctor_ok')}[/green] (Found {model_count} models)" if _RICH_AVAILABLE else f"  - /v1/models: {i18n.t('doctor_ok')} (Found {model_count} models)"
+                             _print(msg)
+                 except Exception as e:
+                     # Try x-api-key if 401/403 (simplified logic)
+                     if "401" in str(e) or "403" in str(e):
+                         req = urllib.request.Request(url, method="GET")
+                         if api_key:
+                             req.add_header("x-api-key", api_key)
+                         try:
+                             with urllib.request.urlopen(req, timeout=5) as resp:
+                                 if resp.status == 200:
+                                     data = json.loads(resp.read().decode("utf-8"))
+                                     model_count = len(data.get("data", []))
+                                     msg = f"  - /v1/models: [green]{i18n.t('doctor_ok')}[/green] (Found {model_count} models, using x-api-key)" if _RICH_AVAILABLE else f"  - /v1/models: {i18n.t('doctor_ok')} (Found {model_count} models, using x-api-key)"
+                                     _print(msg)
+                         except Exception as e2:
+                             msg = f"  - /v1/models: [red]{i18n.t('doctor_fail')}[/red] ({e2})" if _RICH_AVAILABLE else f"  - /v1/models: {i18n.t('doctor_fail')} ({e2})"
+                             _print(msg)
+                     else:
+                         msg = f"  - /v1/models: [red]{i18n.t('doctor_fail')}[/red] ({e})" if _RICH_AVAILABLE else f"  - /v1/models: {i18n.t('doctor_fail')} ({e})"
+                         _print(msg)
+
+             except Exception as e:
+                 _print(f"  - Connection error: {e}", error=True)
+
+    return 0
+
+
+def _cmd_models(_args: argparse.Namespace) -> int:
+    cfg = app_config.load_config()
+    base_url = cfg.get("base_url")
+    api_key = cfg.get("api_key")
+
+    if not base_url:
+        _print(i18n.t("missing_openai_config"), error=True)
+        return 1
+
+    import urllib.request
+    import json
+
+    url = base_url.rstrip("/") + "/models"
+    
+    # Auto-detect auth
+    # 1. Bearer
+    req = urllib.request.Request(url, method="GET")
+    if api_key:
+        req.add_header("Authorization", f"Bearer {api_key}")
+    
+    models_data = None
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            if resp.status == 200:
+                models_data = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        # 2. x-api-key
+        req = urllib.request.Request(url, method="GET")
+        if api_key:
+            req.add_header("x-api-key", api_key)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                if resp.status == 200:
+                    models_data = json.loads(resp.read().decode("utf-8"))
+        except Exception as e:
+            _print(i18n.t("models_error", err=e), error=True)
+            return 1
+
+    if models_data:
+        data = models_data.get("data", [])
+        if _RICH_AVAILABLE and _CONSOLE is not None:
+            table = Table(title=i18n.t("doctor_models_title"), box=box.SIMPLE)
+            table.add_column("ID", style="bold cyan")
+            table.add_column("Owned By")
+            for m in data:
+                table.add_row(m.get("id"), m.get("owned_by", ""))
+            _CONSOLE.print(table)
+        else:
+            _print(i18n.t("doctor_models_title") + ":")
+            for m in data:
+                _print(f"- {m.get('id')}")
+    else:
+        _print(i18n.t("doctor_no_models"), error=True)
+
+    return 0
+
+
 def _cmd_config_set(args: argparse.Namespace) -> int:
     updated = app_config.update_config(
         provider=args.provider,
@@ -565,6 +726,22 @@ def main() -> None:
         help="CLI UI language.",
     )
     config_set.set_defaults(func=_cmd_config_set)
+
+    # doctor
+    doctor_parser = subparsers.add_parser(
+        "doctor",
+        help="Check configuration and connection.",
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    doctor_parser.set_defaults(func=_cmd_doctor)
+
+    # models
+    models_parser = subparsers.add_parser(
+        "models",
+        help="List available models from the configured endpoint.",
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    models_parser.set_defaults(func=_cmd_models)
 
     args = parser.parse_args()
 

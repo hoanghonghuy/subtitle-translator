@@ -19,8 +19,10 @@ def load_config() -> Dict[str, Any]:
             return data
         return {}
     except FileNotFoundError:
+        print(f"DEBUG: Config file not found at {path}")
         return {}
-    except Exception:
+    except Exception as e:
+        print(f"DEBUG: Error loading config at {path}: {e}")
         return {}
 
 

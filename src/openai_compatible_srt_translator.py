@@ -150,7 +150,13 @@ def _call_openai_compatible_chat(
     raise last_error or RuntimeError("Không gọi được OpenAI-compatible API")
 
 
-def _build_prompts(*, target_lang: str, context: Optional[str]) -> Tuple[str, str]:
+def _build_prompts(
+    *,
+    target_lang: str,
+    context: Optional[str],
+    context_before: Optional[List[str]] = None,
+    context_after: Optional[List[str]] = None
+) -> Tuple[str, str]:
     sys_lines = [
         "Bạn là một công cụ dịch phụ đề chính xác.",
         "BẮT BUỘC: giữ nguyên các marker [[[SEGMENT n]]].",
@@ -162,10 +168,17 @@ def _build_prompts(*, target_lang: str, context: Optional[str]) -> Tuple[str, st
 
     system_prompt = "\n".join(sys_lines)
 
-    user_prompt_prefix = (
-        f"Hãy dịch toàn bộ nội dung dưới đây sang ngôn ngữ: {target_lang}.\n"
-        "Giữ nguyên marker và thứ tự.\n\n"
-    )
+    user_prompt_parts = []
+    
+    if context_before:
+        user_prompt_parts.append("--- Context before (DO NOT TRANSLATE) ---")
+        user_prompt_parts.extend(context_before)
+        user_prompt_parts.append("-----------------------------------------")
+
+    user_prompt_parts.append(f"Hãy dịch toàn bộ nội dung dưới đây sang ngôn ngữ: {target_lang}.")
+    user_prompt_parts.append("Giữ nguyên marker và thứ tự.\n")
+
+    user_prompt_prefix = "\n".join(user_prompt_parts)
 
     return system_prompt, user_prompt_prefix
 
@@ -196,21 +209,40 @@ def _unpack_segments(translated: str) -> Dict[int, str]:
     return out
 
 
-def _iter_segment_batches(segments: List[_Segment], max_chars: int = 8000) -> Iterable[List[_Segment]]:
+def _iter_segment_batches(segments: List[_Segment], max_chars: int = 8000) -> Iterable[Tuple[List[_Segment], List[str], List[str]]]:
     batch: List[_Segment] = []
     current_len = 0
-
-    for seg in segments:
+    
+    # Simple logic for context: just take previous few segments text
+    # In a real implementation, we might want to be smarter about this
+    context_window = 3 # Number of segments for context
+    
+    for i, seg in enumerate(segments):
         seg_len = len(seg.text) + 32
         if batch and current_len + seg_len > max_chars:
-            yield batch
+            # Yield current batch with context
+            # Context before: segments before the first one in batch
+            start_idx = segments.index(batch[0])
+            ctx_before = [s.text for s in segments[max(0, start_idx - context_window):start_idx]]
+            
+            # Context after (not really possible unless we peek ahead, but let's keep it simple or empty for now)
+            # Actually we can peek ahead if we have the full list
+            # end_idx = segments.index(batch[-1]) + 1
+            # ctx_after = [s.text for s in segments[end_idx:min(len(segments), end_idx + context_window)]]
+            ctx_after = [] # Keeping it simple for now to avoid complexity in this iteration
+
+            yield batch, ctx_before, ctx_after
+            
             batch = []
             current_len = 0
+            
         batch.append(seg)
         current_len += seg_len
 
     if batch:
-        yield batch
+        start_idx = segments.index(batch[0])
+        ctx_before = [s.text for s in segments[max(0, start_idx - context_window):start_idx]]
+        yield batch, ctx_before, []
 
 
 def _default_output_path(input_path: str) -> str:
@@ -248,26 +280,92 @@ def translate() -> None:
     )
 
     translated_by_idx: Dict[int, str] = {}
+    checkpoint_path = out_path + ".ckpt.json"
 
-    for batch in _iter_segment_batches(segments):
+    # 1. Load checkpoint if exists
+    if os.path.exists(checkpoint_path):
+        try:
+            with open(checkpoint_path, "r", encoding="utf-8") as f:
+                ckpt_data = json.load(f)
+                # JSON keys are always strings, convert back to int
+                translated_by_idx = {int(k): v for k, v in ckpt_data.get("segments", {}).items()}
+            print(f"Resumed from checkpoint: {len(translated_by_idx)} segments loaded.")
+        except Exception as e:
+            print(f"Warning: Failed to load checkpoint: {e}", file=sys.stderr)
+
+    # 2. Process batches
+    total_segments = len(segments)
+    
+    for batch, ctx_before, ctx_after in _iter_segment_batches(segments):
+        # Check if this batch is already fully translated
+        if all(seg.idx in translated_by_idx for seg in batch):
+            continue
+
         packed = _pack_segments(batch)
+        
+        # Re-build system prompt/user prompt with specific context for this batch
+        system_prompt, user_prompt_prefix = _build_prompts(
+            target_lang=target_language,
+            context=description,
+            context_before=ctx_before,
+            context_after=ctx_after
+        )
+        
         user_prompt = user_prompt_prefix + packed
 
-        content = _call_openai_compatible_chat(
-            api_key_value=api_key_value,
-            base_url_value=base_url_value,
-            model_value=model_value,
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
-        )
+        try:
+            content = _call_openai_compatible_chat(
+                api_key_value=api_key_value,
+                base_url_value=base_url_value,
+                model_value=model_value,
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+            )
 
-        mapping = _unpack_segments(content)
-        translated_by_idx.update(mapping)
+            try:
+                mapping = _unpack_segments(content)
+            except Exception as parse_err:
+                print(f"Warning: Failed to parse output (start_idx={batch[0].idx}). Retrying with repair prompt...", file=sys.stderr)
+                # Attempt repair
+                repair_prompt = (
+                    f"The previous output had a format error: {parse_err}\n"
+                    "Please re-generate the translation for these segments using EXACTLY the format:\n"
+                    "[[[SEGMENT <id>]]]\n"
+                    "<translated_text>\n\n"
+                    "Original input:\n" + packed
+                )
+                content_repaired = _call_openai_compatible_chat(
+                    api_key_value=api_key_value,
+                    base_url_value=base_url_value,
+                    model_value=model_value,
+                    system_prompt=system_prompt,
+                    user_prompt=repair_prompt,
+                )
+                mapping = _unpack_segments(content_repaired)
 
-        time.sleep(0.2)
+            translated_by_idx.update(mapping)
 
+            # 3. Save checkpoint after each successful batch
+            with open(checkpoint_path, "w", encoding="utf-8") as f:
+                # Convert int keys to string for JSON dumping (though json.dump does it automatically, it's safer to be explicit or just let it handle it)
+                json.dump({"segments": translated_by_idx}, f, ensure_ascii=False)
+
+            # Rate limit
+            time.sleep(0.2)
+
+        except Exception as e:
+            print(f"Error translating batch (start_idx={batch[0].idx}): {e}", file=sys.stderr)
+            # Fallback: translate segment by segment (safe mode) - TO BE IMPLEMENTED IF NEEDED
+            # For now, just re-raise to trigger chunk retry from CLI
+            raise e
+
+    # 4. Final save
     for idx, item in enumerate(subs):
         if idx in translated_by_idx:
             item.text = translated_by_idx[idx]
 
     subs.save(out_path, encoding="utf-8")
+
+    # 5. Cleanup checkpoint
+    if os.path.exists(checkpoint_path):
+        os.remove(checkpoint_path)
