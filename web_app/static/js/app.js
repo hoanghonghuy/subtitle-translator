@@ -34,6 +34,29 @@ document.addEventListener('DOMContentLoaded', function() {
                 showConfigStatus('Error loading configuration: ' + error, 'danger');
             });
     }
+
+    // Thêm API key field vào form nếu chưa tồn tại
+    window.addEventListener('DOMContentLoaded', function() {
+        const configForm = document.getElementById('configForm');
+        if (configForm && !document.getElementById('api_key')) {
+            // Tạo trường nhập API key
+            const apiKeyDiv = document.createElement('div');
+            apiKeyDiv.className = 'mb-3';
+            apiKeyDiv.innerHTML = `
+                <label for="api_key" class="form-label">API Key</label>
+                <input type="password" class="form-control" id="api_key" name="api_key" placeholder="Enter your API key">
+                <div class="form-text">Your API key is stored securely and only used for translation requests</div>
+            `;
+            
+            // Chèn trước nút submit
+            const submitButtons = configForm.querySelector('.d-grid');
+            if (submitButtons) {
+                configForm.insertBefore(apiKeyDiv, submitButtons);
+            } else {
+                configForm.appendChild(apiKeyDiv);
+            }
+        }
+    });
     
     // Save configuration
     function saveConfig(e) {
@@ -44,7 +67,8 @@ document.addEventListener('DOMContentLoaded', function() {
             base_url: document.getElementById('base_url').value,
             model: document.getElementById('model').value,
             target_language: document.getElementById('target_language').value,
-            language: document.getElementById('language').value
+            language: document.getElementById('language').value,
+            api_key: document.getElementById('api_key').value
         };
         
         fetch('/api/config', {
