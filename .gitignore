@@ -39,3 +39,5 @@ dub_track.mp3
 *.log
 
 *.srt
+
+.roo-local/
